@@ -12,7 +12,7 @@ RosterTracker.__index = RosterTracker
 
 -- 标准化角色名：去除跨服后缀 "-服务器名"，兼容 nil / Secret
 function RosterTracker.NormalizeName(name)
-    if not name then
+    if name == nil then
         return nil
     end
     local safe, isSecret = SecretGuard.SafeString(name, "", "roster_name")
@@ -165,7 +165,7 @@ end
 
 -- 判断 unitId 是否属于跟踪范围（player / partyN / raidN）
 function RosterTracker:IsTrackedUnit(unit)
-    if not unit or type(unit) ~= "string" then
+    if unit == nil or SecretGuard.IsSecret(unit) or type(unit) ~= "string" then
         return false
     end
     if self.byUnit[unit] then
@@ -182,7 +182,7 @@ end
 
 -- 根据 unitId 获取成员信息
 function RosterTracker:GetByUnit(unit)
-    if not unit then return nil end
+    if unit == nil or SecretGuard.IsSecret(unit) then return nil end
     local cached = self.byUnit[unit]
     if cached then
         return cached
@@ -203,7 +203,7 @@ end
 
 -- 根据角色名或 GUID 判断是否属于玩家/小队/团队成员
 function RosterTracker:FindMember(name, guid)
-    if guid then
+    if guid ~= nil then
         local safeGuid, isSecret = SecretGuard.SafeString(guid, "", "find_guid")
         if not isSecret and safeGuid ~= "" and self.byGuid[safeGuid] then
             return self.byGuid[safeGuid]

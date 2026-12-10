@@ -139,6 +139,67 @@ return function(T, NS, MockWoW)
             end,
         },
         {
+            name = "UNIT_AURA handles Secret Boolean isFullUpdate and Secret Tables without error",
+            fn = function()
+                local _, col, rb = createHarness()
+                col:Dispatch("UNIT_AURA", "player", {
+                    isFullUpdate = MockWoW.MakeSecret(false),
+                    addedAuras = MockWoW.MakeSecret({}),
+                })
+                T.assert_eq(col.stats.errorsCaught, 0, "Secret isFullUpdate 不应触发任何异常")
+                T.assert_eq(rb:GetCount(), 0)
+            end,
+        },
+        {
+            name = "Mail item and money receiving via TakeInboxItem, TakeInboxMoney, AutoLootMailItem",
+            fn = function()
+                local state, col, rb = createHarness()
+                state.mail.inbox[1] = {
+                    sender = "拍卖行",
+                    subject = "竞拍成功：黑莲花",
+                    money = 50000, -- 5金
+                    cod = 0,
+                    items = {
+                        [1] = { name = "黑莲花", itemID = 13468, count = 3, link = "|cffffffff[黑莲花]|r" },
+                    },
+                }
+
+                col:Dispatch("MAIL_SHOW")
+                _G.TakeInboxItem(1, 1)
+                col:Dispatch("MAIL_INBOX_UPDATE")
+                T.assert_eq(rb:GetCount(), 1)
+                T.assert_eq(rb:GetLatest().category, "LOOT")
+                T.assert_eq(rb:GetLatest().subType, "MAIL_ITEM")
+                T.assert_contains(rb:GetLatest().summary, "黑莲花")
+                T.assert_contains(rb:GetLatest().summary, "x3")
+                T.assert_contains(rb:GetLatest().summary, "拍卖行")
+
+                -- AutoLootMailItem 同时收取金币和附件
+                state.mail.inbox[2] = {
+                    sender = "队友牧师-无限一服",
+                    subject = "分金与合剂",
+                    money = 12345,
+                    cod = 0,
+                    items = {
+                        [1] = { name = "泰坦合剂", itemID = 13510, count = 1 },
+                    },
+                }
+                _G.AutoLootMailItem(2)
+                col:Dispatch("MAIL_SUCCESS")
+                T.assert_eq(rb:GetCount(), 3)
+                T.assert_eq(rb:GetAt(2).subType, "MAIL_MONEY")
+                T.assert_contains(rb:GetAt(2).summary, "1金23银45铜")
+                T.assert_eq(rb:GetAt(3).subType, "MAIL_ITEM")
+                T.assert_contains(rb:GetAt(3).summary, "泰坦合剂")
+
+                -- 背包满等错误发生时应丢弃待确认领取
+                _G.TakeInboxItem(1, 1)
+                col:Dispatch("UI_ERROR_MESSAGE", 1, "背包已满")
+                col:Dispatch("MAIL_INBOX_UPDATE")
+                T.assert_eq(rb:GetCount(), 3, "失败的邮件领取不应写入记录")
+            end,
+        },
+        {
             name = "Loot & error boundary resilience",
             fn = function()
                 local _, col, rb = createHarness()

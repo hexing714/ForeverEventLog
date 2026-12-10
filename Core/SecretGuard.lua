@@ -50,11 +50,60 @@ function SecretGuard.IsSecret(value)
     return false
 end
 
+-- 判断表是否为 Secret Table（WoW 12.0+ issecrettable / canaccesstable）
+function SecretGuard.IsSecretTable(value)
+    if value == nil then
+        return false
+    end
+    if SecretGuard.IsSecret(value) then
+        return true
+    end
+    local fnIsSecretTable = _G and _G.issecrettable
+    if type(fnIsSecretTable) == "function" then
+        local ok, res = pcall(fnIsSecretTable, value)
+        if ok and res then
+            return true
+        end
+    end
+    local fnCanAccessTable = _G and _G.canaccesstable
+    if type(fnCanAccessTable) == "function" then
+        local ok, accessible = pcall(fnCanAccessTable, value)
+        if ok and accessible == false then
+            return true
+        end
+    end
+    return false
+end
+
 -- 安全读取值：若是 Secret 则返回 fallback 并记录统计
 function SecretGuard.SafeValue(value, fallback, source)
     if SecretGuard.IsSecret(value) then
         recordBlock(source or "unknown")
         return fallback, true
+    end
+    return value, false
+end
+
+-- 安全转布尔：防止对 Secret Boolean 执行 if / not / and / or 触发 taint 报错
+function SecretGuard.SafeBool(value, fallback, source)
+    local v, isSecret = SecretGuard.SafeValue(value, nil, source)
+    if isSecret or v == nil then
+        return (fallback and true or false), isSecret
+    end
+    return (v and true or false), false
+end
+
+-- 安全读取表：若是 Secret Table 或非 table 则返回 nil
+function SecretGuard.SafeTable(value, source)
+    if value == nil then
+        return nil, false
+    end
+    if SecretGuard.IsSecretTable(value) then
+        recordBlock(source or "table")
+        return nil, true
+    end
+    if type(value) ~= "table" then
+        return nil, false
     end
     return value, false
 end

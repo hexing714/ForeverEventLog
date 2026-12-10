@@ -73,6 +73,10 @@ function SelfTest.Run(logger)
                 assertEq(m, 3, "全量排序数量")
                 assertEq(sorted[1].ts, 100, "升序首条")
                 assertEq(sorted[3].ts, 200, "升序末条")
+
+                local recent, rCnt = qe:Execute(rb, { timeRangeSec = 60, now = 200 }, { field = "time", ascending = true })
+                assertEq(rCnt, 2, "时间预设过滤(前60秒)条数")
+                assertEq(recent[1].ts, 150, "时间过滤首条")
             end,
         },
         {
@@ -84,6 +88,9 @@ function SelfTest.Run(logger)
                 local n, nsec = NS.SecretGuard.SafeNumber("42", 0, "selftest")
                 assertEq(n, 42, "数字转换")
                 assertEq(nsec, false, "普通数字非secret")
+                local b, bsec = NS.SecretGuard.SafeBool(true, false, "selftest")
+                assertEq(b, true, "普通布尔透传")
+                assertEq(bsec, false, "普通布尔非secret")
             end,
         },
         {

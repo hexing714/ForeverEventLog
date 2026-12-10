@@ -56,6 +56,10 @@ function MockWoW.Install()
             playerMoney = 0,
             targetMoney = 0,
         },
+        mail = {
+            inbox = {}, -- mailIndex -> { sender, subject, money, cod, items = { [attachIdx] = { name, itemID, count, link } } }
+        },
+        hooks = {},
         chatMessages = {},
     }
 
@@ -64,6 +68,22 @@ function MockWoW.Install()
     end
     _G.canaccessvalue = function(v)
         return not _G.issecretvalue(v)
+    end
+    _G.issecrettable = function(v)
+        return type(v) == "table" and v.__is_mock_secret == true
+    end
+    _G.canaccesstable = function(v)
+        return not _G.issecrettable(v)
+    end
+    _G.hooksecurefunc = function(name, fn)
+        local orig = _G[name]
+        if type(orig) == "function" then
+            _G[name] = function(...)
+                local r1, r2, r3 = orig(...)
+                fn(...)
+                return r1, r2, r3
+            end
+        end
     end
     _G.C_Secrets = {
         ShouldUnitIdentityBeSecret = function(unit)
@@ -136,6 +156,27 @@ function MockWoW.Install()
     end
     _G.GetPlayerTradeMoney = function() return state.trade.playerMoney end
     _G.GetTargetTradeMoney = function() return state.trade.targetMoney end
+
+    _G.ATTACHMENTS_MAX_RECEIVE = 16
+    _G.GetInboxHeaderInfo = function(mailIndex)
+        local m = state.mail.inbox[mailIndex]
+        if not m then return nil end
+        return nil, nil, m.sender, m.subject, m.money or 0, m.cod or 0
+    end
+    _G.GetInboxItem = function(mailIndex, attachIndex)
+        local m = state.mail.inbox[mailIndex]
+        local item = m and m.items and m.items[attachIndex]
+        if not item then return nil end
+        return item.name, item.itemID or 0, nil, item.count or 1
+    end
+    _G.GetInboxItemLink = function(mailIndex, attachIndex)
+        local m = state.mail.inbox[mailIndex]
+        local item = m and m.items and m.items[attachIndex]
+        return item and item.link or nil
+    end
+    _G.TakeInboxItem = function() end
+    _G.TakeInboxMoney = function() end
+    _G.AutoLootMailItem = function() end
 
     _G.DEFAULT_CHAT_FRAME = {
         AddMessage = function(_, line)

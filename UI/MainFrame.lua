@@ -13,7 +13,7 @@ local QueryEngine  = NS.QueryEngine
 local MainFrame = {}
 MainFrame.__index = MainFrame
 
-local ROW_COUNT = 22
+local ROW_COUNT = 20
 local ROW_HEIGHT = 18
 
 local BACKDROP_MAIN = {
@@ -66,8 +66,10 @@ function MainFrame.New(app)
     self.scrollOffset = 0
     self.rows = {}
     self.catButtons = {}
+    self.timeButtons = {}
     self.sortHeaders = {}
     self.elapsed = 0
+    self.timeFilterElapsed = 0
     self.searchPending = nil
     self.searchTimer = 0
     self.frame = nil
@@ -78,7 +80,7 @@ end
 function MainFrame:_build()
     local cfg = self.app.db
     local f = CreateFrame("Frame", "ForeverEventLogMainFrame", UIParent, "BackdropTemplate")
-    f:SetSize(cfg.window.width or 860, cfg.window.height or 520)
+    f:SetSize(cfg.window.width or 860, math.max(cfg.window.height or 552, 552))
     f:SetPoint(cfg.window.point or "CENTER", UIParent, cfg.window.point or "CENTER", cfg.window.x or 0, cfg.window.y or 0)
     f:SetBackdrop(BACKDROP_MAIN)
     f:SetBackdropColor(0.07, 0.08, 0.11, 0.95)
@@ -230,8 +232,91 @@ function MainFrame:_build()
         self:MarkDirty(true)
     end)
 
+    -- ===== 时间过滤栏（预设快捷按钮 + 自定义时间段） =====
+    local timeY = -96
+    local timeLabel = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    timeLabel:SetPoint("TOPLEFT", 14, timeY - 5)
+    timeLabel:SetText("时间:")
+
+    local prevTimeBtn = nil
+    local presets = Constants.TIME_PRESETS or {}
+    for i = 1, #presets do
+        local p = presets[i]
+        local w = (string.len(p.label) >= 7) and 56 or 48
+        local btn = createFlatButton(f, w, 22, p.label)
+        if not prevTimeBtn then
+            btn:SetPoint("LEFT", timeLabel, "RIGHT", 6, 0)
+        else
+            btn:SetPoint("LEFT", prevTimeBtn, "RIGHT", 4, 0)
+        end
+        btn.presetSeconds = p.seconds
+        btn.presetLabel = p.label
+        btn:SetScript("OnClick", function(b)
+            cfg.filters.timeRangeSec = b.presetSeconds
+            cfg.filters.timeStart = ""
+            cfg.filters.timeEnd = ""
+            if self.timeStartBox then self.timeStartBox:SetText("") end
+            if self.timeEndBox then self.timeEndBox:SetText("") end
+            self:UpdateTimeFilterUI()
+            self:MarkDirty(true)
+        end)
+        self.timeButtons[#self.timeButtons + 1] = btn
+        prevTimeBtn = btn
+    end
+
+    local customLabel = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    customLabel:SetPoint("LEFT", prevTimeBtn, "RIGHT", 12, 0)
+    customLabel:SetText("时段:")
+
+    local function createTimeEditBox(anchorTo, relPoint, offsetX, initialText, tooltipHint)
+        local eb = CreateFrame("EditBox", nil, f, "BackdropTemplate")
+        eb:SetSize(64, 22)
+        eb:SetPoint("LEFT", anchorTo, relPoint, offsetX, 0)
+        eb:SetBackdrop(BACKDROP_PANEL)
+        eb:SetBackdropColor(0.05, 0.06, 0.08, 0.95)
+        eb:SetBackdropBorderColor(0.35, 0.38, 0.48, 0.9)
+        eb:SetFontObject("GameFontHighlightSmall")
+        eb:SetTextInsets(5, 5, 0, 0)
+        eb:SetAutoFocus(false)
+        eb:SetMaxLetters(8)
+        eb:SetText(initialText or "")
+        eb:SetScript("OnEscapePressed", function(box) box:ClearFocus() end)
+        eb:SetScript("OnEnterPressed", function(box)
+            box:ClearFocus()
+            self:ApplyCustomTimeRange()
+        end)
+        eb:SetScript("OnEnter", function(box)
+            if GameTooltip then
+                GameTooltip:SetOwner(box, "ANCHOR_TOP")
+                GameTooltip:AddLine(tooltipHint, 0.9, 0.95, 1.0)
+                GameTooltip:AddLine("格式: HH:MM 或 HH:MM:SS（例如 20:10）", 0.75, 0.75, 0.75)
+                GameTooltip:Show()
+            end
+        end)
+        eb:SetScript("OnLeave", function()
+            if GameTooltip then GameTooltip:Hide() end
+        end)
+        return eb
+    end
+
+    local timeStartBox = createTimeEditBox(customLabel, "RIGHT", 4, cfg.filters.timeStart, "起始时间")
+    self.timeStartBox = timeStartBox
+
+    local tildeLabel = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    tildeLabel:SetPoint("LEFT", timeStartBox, "RIGHT", 4, 0)
+    tildeLabel:SetText("~")
+
+    local timeEndBox = createTimeEditBox(tildeLabel, "RIGHT", 4, cfg.filters.timeEnd, "结束时间")
+    self.timeEndBox = timeEndBox
+
+    local applyTimeBtn = createFlatButton(f, 44, 22, "应用")
+    applyTimeBtn:SetPoint("LEFT", timeEndBox, "RIGHT", 4, 0)
+    applyTimeBtn:SetScript("OnClick", function()
+        self:ApplyCustomTimeRange()
+    end)
+
     -- ===== 可排序表头栏 =====
-    local headerY = -98
+    local headerY = -126
     local headerBar = CreateFrame("Frame", nil, f, "BackdropTemplate")
     headerBar:SetPoint("TOPLEFT", 12, headerY)
     headerBar:SetPoint("TOPRIGHT", -30, headerY)
@@ -412,6 +497,16 @@ function MainFrame:_build()
         end
 
         self.elapsed = self.elapsed + dt
+        if (cfg.filters.timeRangeSec or 0) > 0 then
+            self.timeFilterElapsed = self.timeFilterElapsed + dt
+            if self.timeFilterElapsed >= 5.0 then
+                self.timeFilterElapsed = 0
+                self.dirty = true
+            end
+        else
+            self.timeFilterElapsed = 0
+        end
+
         local interval = cfg.uiRefreshInterval or 0.15
         if self.dirty and self.elapsed >= interval then
             self.elapsed = 0
@@ -422,6 +517,7 @@ function MainFrame:_build()
     f:SetScript("OnShow", function()
         self:UpdateRecordButton()
         self:UpdateCategoryButtons()
+        self:UpdateTimeFilterUI()
         self:UpdateSortHeaders()
         self:UpdateActorButton()
         self:MarkDirty(false)
@@ -532,6 +628,66 @@ function MainFrame:CycleActorFilter()
     self:MarkDirty(true)
 end
 
+function MainFrame:UpdateTimeFilterUI()
+    local filters = self.app.db.filters
+    local hasCustom = (filters.timeStart and filters.timeStart ~= "")
+        or (filters.timeEnd and filters.timeEnd ~= "")
+    local curSec = tonumber(filters.timeRangeSec) or 0
+
+    for i = 1, #self.timeButtons do
+        local btn = self.timeButtons[i]
+        local active = (not hasCustom) and (btn.presetSeconds == curSec)
+        if active then
+            btn.label:SetText("|cff00ccff" .. btn.presetLabel .. "|r")
+            btn:SetBackdropColor(0.08, 0.22, 0.32, 0.95)
+            btn._customBorder = { 0.20, 0.72, 0.95 }
+            btn:SetBackdropBorderColor(0.20, 0.72, 0.95, 0.95)
+        else
+            btn.label:SetText("|cffb0b8c4" .. btn.presetLabel .. "|r")
+            btn:SetBackdropColor(0.12, 0.13, 0.17, 0.85)
+            btn._customBorder = { 0.30, 0.33, 0.42 }
+            btn:SetBackdropBorderColor(0.30, 0.33, 0.42, 0.85)
+        end
+    end
+end
+
+function MainFrame:ApplyCustomTimeRange()
+    local filters = self.app.db.filters
+    local rawStart = self.timeStartBox and (self.timeStartBox:GetText() or "") or ""
+    local rawEnd = self.timeEndBox and (self.timeEndBox:GetText() or "") or ""
+    rawStart = string.match(rawStart, "^%s*(.-)%s*$")
+    rawEnd = string.match(rawEnd, "^%s*(.-)%s*$")
+
+    local validStart = (rawStart == "") or (QueryEngine.NormalizeTimeInput(rawStart, false) ~= nil)
+    local validEnd = (rawEnd == "") or (QueryEngine.NormalizeTimeInput(rawEnd, true) ~= nil)
+
+    if self.timeStartBox then
+        if validStart then
+            self.timeStartBox:SetBackdropBorderColor(0.35, 0.38, 0.48, 0.9)
+        else
+            self.timeStartBox:SetBackdropBorderColor(0.95, 0.30, 0.30, 1.0)
+        end
+    end
+    if self.timeEndBox then
+        if validEnd then
+            self.timeEndBox:SetBackdropBorderColor(0.35, 0.38, 0.48, 0.9)
+        else
+            self.timeEndBox:SetBackdropBorderColor(0.95, 0.30, 0.30, 1.0)
+        end
+    end
+    if not validStart or not validEnd then
+        return
+    end
+
+    filters.timeStart = rawStart
+    filters.timeEnd = rawEnd
+    if rawStart ~= "" or rawEnd ~= "" then
+        filters.timeRangeSec = 0
+    end
+    self:UpdateTimeFilterUI()
+    self:MarkDirty(true)
+end
+
 function MainFrame:ResetFilters()
     local filters = self.app.db.filters
     for i = 1, #Constants.CATEGORY_ORDER do
@@ -539,11 +695,23 @@ function MainFrame:ResetFilters()
     end
     filters.actor = "ALL"
     filters.search = ""
+    filters.timeRangeSec = 0
+    filters.timeStart = ""
+    filters.timeEnd = ""
     if self.searchBox then
         self.searchBox:SetText("")
     end
+    if self.timeStartBox then
+        self.timeStartBox:SetText("")
+        self.timeStartBox:SetBackdropBorderColor(0.35, 0.38, 0.48, 0.9)
+    end
+    if self.timeEndBox then
+        self.timeEndBox:SetText("")
+        self.timeEndBox:SetBackdropBorderColor(0.35, 0.38, 0.48, 0.9)
+    end
     self.searchPending = nil
     self:UpdateCategoryButtons()
+    self:UpdateTimeFilterUI()
     self:UpdateActorButton()
     self:MarkDirty(true)
 end
@@ -571,10 +739,13 @@ function MainFrame:RefreshNow()
     self.dirty = false
     local cfg = self.app.db
     local filter = {
-        categories = cfg.filters.categories,
-        actor      = cfg.filters.actor,
-        playerName = self.app.roster:GetPlayerName(),
-        search     = cfg.filters.search,
+        categories   = cfg.filters.categories,
+        actor        = cfg.filters.actor,
+        playerName   = self.app.roster:GetPlayerName(),
+        search       = cfg.filters.search,
+        timeRangeSec = cfg.filters.timeRangeSec,
+        timeStart    = cfg.filters.timeStart,
+        timeEnd      = cfg.filters.timeEnd,
     }
     local _, count = self.queryEngine:Execute(self.app.ringBuffer, filter, cfg.sort)
 

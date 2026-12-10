@@ -71,7 +71,7 @@ slot = {
 | **BUFF / DEBUFF** | `UNIT_AURA` | 使用现代 `C_UnitAuras` + `updateInfo` 增量更新；按 `auraCache[unit][auraInstanceID]` 轻量缓存，准确记录获得、层数变更与消失名称 |
 | **TRADE（交易）** | `TRADE_SHOW`、`TRADE_PLAYER/TARGET_ITEM_CHANGED`、`TRADE_MONEY_CHANGED`、`TRADE_ACCEPT_UPDATE`、`UI_INFO_MESSAGE`、`TRADE_CLOSED` | 维护交易会话状态机，完整记录开启、双方物品、金银铜变化、双方确认、完成提示与关闭汇总 |
 | **CHAT（对话）** | `SAY`、`YELL`、`PARTY*`、`RAID*`、`INSTANCE_CHAT*`、`WHISPER*`、`EMOTE` | `WHISPER*` 直接记录；其余频道严格校验发送者属于玩家或当前小队/团队成员；Secret 锁定消息安全跳过 |
-| **GROUP / LOOT** | `GROUP_ROSTER_UPDATE`、`CHAT_MSG_LOOT` | 自动比对成员快照输出进队/离队记录；拾取仅记录玩家或队伍成员相关条目 |
+| **GROUP / LOOT** | `GROUP_ROSTER_UPDATE`、`CHAT_MSG_LOOT`、`MAIL_SHOW/CLOSED/INBOX_UPDATE/SUCCESS` + `hooksecurefunc(TakeInboxItem/TakeInboxMoney/AutoLootMailItem)` | 自动比对成员快照输出进队/离队记录；拾取记录玩家/队伍拾取及从邮箱领取物品/金币（背包满等错误自动丢弃未成功领取） |
 
 ---
 

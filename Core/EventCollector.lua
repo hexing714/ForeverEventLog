@@ -51,8 +51,13 @@ local TRACKED_EVENTS = {
     "CHAT_MSG_WHISPER",
     "CHAT_MSG_WHISPER_INFORM",
     "CHAT_MSG_EMOTE",
-    -- 拾取
+    -- 拾取与邮箱领取
     "CHAT_MSG_LOOT",
+    "MAIL_SHOW",
+    "MAIL_CLOSED",
+    "MAIL_INBOX_UPDATE",
+    "MAIL_SUCCESS",
+    "UI_ERROR_MESSAGE",
 }
 
 local CHAT_CHANNEL_LABELS = {
@@ -117,6 +122,11 @@ function EventCollector.New(opts)
         playerAccept = 0,
         targetAccept = 0,
     }
+
+    -- 邮箱领取状态与待确认队列
+    self._mailOpen = false
+    self._mailHooksInstalled = false
+    self._pendingMailTakes = {}
 
     -- 采集统计
     self.stats = {
@@ -183,6 +193,8 @@ function EventCollector:SetEnabled(flag)
             if self.logger then
                 self.logger:Info("Collector", "已开启事件记录 (CLEU注册=%s)", tostring(self.cleuRegistered))
             end
+            -- 安装邮箱安全后置钩子（仅安装一次，停录时通过 self.enabled 零开销短路）
+            self:InstallMailHooks()
             -- 刷新一次队伍与玩家初始 Aura 缓存
             self.roster:Refresh()
             self:SnapshotUnitAuras("player")
@@ -194,8 +206,10 @@ function EventCollector:SetEnabled(flag)
                 pcall(self.frame.UnregisterEvent, self.frame, "COMBAT_LOG_EVENT_UNFILTERED")
                 self.cleuRegistered = false
             end
-            -- 释放 Aura 缓存减少停录内存占用
+            -- 释放 Aura 缓存与邮箱待确认队列，减少停录内存占用
             self:ClearAuraCache()
+            self:ClearPendingMailTakes()
+            self._mailOpen = false
             if self.logger then
                 self.logger:Info("Collector", "已停止事件记录，并注销所有高频事件监听")
             end
@@ -226,18 +240,20 @@ function EventCollector:SnapshotUnitAuras(unit)
         local isHarmful = (filter == "HARMFUL")
         for idx = 1, 40 do
             local ok, aura = pcall(cAuras.GetAuraDataByIndex, unit, idx, filter)
-            if not ok or not aura then
+            if not ok or aura == nil then
                 break
             end
-            local instId, idSecret = SecretGuard.SafeNumber(aura.auraInstanceID, 0, "aura_id")
-            local name, nameSecret = SecretGuard.SafeString(aura.name, "", "aura_name")
-            if not idSecret and instId > 0 and not nameSecret and name ~= "" then
-                local stacks = SecretGuard.SafeNumber(aura.applications, 0, "aura_stacks")
-                unitMap[instId] = {
-                    name      = name,
-                    isHarmful = isHarmful,
-                    stacks    = stacks,
-                }
+            if not SecretGuard.IsSecret(aura) and type(aura) == "table" then
+                local instId, idSecret = SecretGuard.SafeNumber(aura.auraInstanceID, 0, "aura_id")
+                local name, nameSecret = SecretGuard.SafeString(aura.name, "", "aura_name")
+                if not idSecret and instId > 0 and not nameSecret and name ~= "" then
+                    local stacks = SecretGuard.SafeNumber(aura.applications, 0, "aura_stacks")
+                    unitMap[instId] = {
+                        name      = name,
+                        isHarmful = isHarmful,
+                        stacks    = stacks,
+                    }
+                end
             end
         end
     end
@@ -357,7 +373,7 @@ function EventCollector:HandleCombatLogEvent()
     end
     local ok, _, subEvent, _, srcGuid, srcName, _, _, dstGuid, dstName, _, _, arg12, arg13, arg14, arg15 =
         pcall(_G.CombatLogGetCurrentEventInfo)
-    if not ok or not subEvent then
+    if not ok or subEvent == nil then
         return
     end
 
@@ -427,23 +443,31 @@ function EventCollector:HandleUnitAura(unit, updateInfo)
         self._auraCache[unit] = unitMap
     end
 
-    if type(updateInfo) ~= "table" or updateInfo.isFullUpdate then
+    if SecretGuard.IsSecret(updateInfo) or type(updateInfo) ~= "table" then
+        self:SnapshotUnitAuras(unit)
+        return
+    end
+
+    -- WoW 12.0+ updateInfo.isFullUpdate 可能是 Secret Boolean，禁止直接执行 if 布尔测试
+    local isFullUpdate = SecretGuard.SafeBool(updateInfo.isFullUpdate, true, "aura_full_update")
+    if isFullUpdate then
         self:SnapshotUnitAuras(unit)
         return
     end
 
     -- 1. 新增 Buff / Debuff
-    if type(updateInfo.addedAuras) == "table" then
-        for i = 1, #updateInfo.addedAuras do
-            local aura = updateInfo.addedAuras[i]
-            if type(aura) == "table" then
+    local addedAuras = SecretGuard.SafeTable(updateInfo.addedAuras, "aura_added")
+    if addedAuras then
+        for i = 1, #addedAuras do
+            local aura = addedAuras[i]
+            if not SecretGuard.IsSecret(aura) and type(aura) == "table" then
                 local instId, idSec = SecretGuard.SafeNumber(aura.auraInstanceID, 0, "aura_add_id")
                 local name, nameSec = SecretGuard.SafeString(aura.name, "", "aura_add_name")
-                local isHarmful = SecretGuard.SafeValue(aura.isHarmful, false, "aura_add_harm")
+                local isHarmful = SecretGuard.SafeBool(aura.isHarmful, false, "aura_add_harm")
                 local stacks = SecretGuard.SafeNumber(aura.applications, 0, "aura_add_stacks")
                 if not nameSec and name ~= "" then
                     if not idSec and instId > 0 then
-                        unitMap[instId] = { name = name, isHarmful = isHarmful and true or false, stacks = stacks }
+                        unitMap[instId] = { name = name, isHarmful = isHarmful, stacks = stacks }
                     end
                     local cat = isHarmful and CATEGORY.DEBUFF or CATEGORY.BUFF
                     local tag = isHarmful and "获得减益: " or "获得增益: "
@@ -457,15 +481,16 @@ function EventCollector:HandleUnitAura(unit, updateInfo)
 
     -- 2. 更新层数（仅当层数变化时记录，避免刷屏）
     local cAuras = _G and _G.C_UnitAuras
-    if type(updateInfo.updatedAuraInstanceIDs) == "table" and cAuras and cAuras.GetAuraDataByAuraInstanceID then
-        for i = 1, #updateInfo.updatedAuraInstanceIDs do
-            local instId, idSec = SecretGuard.SafeNumber(updateInfo.updatedAuraInstanceIDs[i], 0, "aura_upd_id")
+    local updatedIds = SecretGuard.SafeTable(updateInfo.updatedAuraInstanceIDs, "aura_updated")
+    if updatedIds and cAuras and cAuras.GetAuraDataByAuraInstanceID then
+        for i = 1, #updatedIds do
+            local instId, idSec = SecretGuard.SafeNumber(updatedIds[i], 0, "aura_upd_id")
             if not idSec and instId > 0 then
                 local ok, aura = pcall(cAuras.GetAuraDataByAuraInstanceID, unit, instId)
-                if ok and type(aura) == "table" then
+                if ok and not SecretGuard.IsSecret(aura) and type(aura) == "table" then
                     local name, nameSec = SecretGuard.SafeString(aura.name, "", "aura_upd_name")
                     local stacks = SecretGuard.SafeNumber(aura.applications, 0, "aura_upd_stacks")
-                    local isHarmful = SecretGuard.SafeValue(aura.isHarmful, false, "aura_upd_harm")
+                    local isHarmful = SecretGuard.SafeBool(aura.isHarmful, false, "aura_upd_harm")
                     local prev = unitMap[instId]
                     if not nameSec and name ~= "" and prev and prev.stacks ~= stacks and stacks > 0 then
                         prev.stacks = stacks
@@ -479,9 +504,10 @@ function EventCollector:HandleUnitAura(unit, updateInfo)
     end
 
     -- 3. 消失的 Buff / Debuff（从轻量缓存反查名称）
-    if type(updateInfo.removedAuraInstanceIDs) == "table" then
-        for i = 1, #updateInfo.removedAuraInstanceIDs do
-            local instId, idSec = SecretGuard.SafeNumber(updateInfo.removedAuraInstanceIDs[i], 0, "aura_rem_id")
+    local removedIds = SecretGuard.SafeTable(updateInfo.removedAuraInstanceIDs, "aura_removed")
+    if removedIds then
+        for i = 1, #removedIds do
+            local instId, idSec = SecretGuard.SafeNumber(removedIds[i], 0, "aura_rem_id")
             if not idSec and instId > 0 then
                 local prev = unitMap[instId]
                 if prev then
@@ -640,7 +666,10 @@ function EventCollector:HandleLootMessage(text)
     local actorName = self.roster:GetPlayerName()
     local actorClass = self.roster:GetPlayerClass()
     local actorGuid = self.roster.playerGuid
-    local matched = string.find(safeText, "你获得了", 1, true) or string.find(safeText, "You receive loot", 1, true)
+    local matched = string.find(safeText, "你获得了", 1, true)
+        or string.find(safeText, "你收到了", 1, true)
+        or string.find(safeText, "You receive loot", 1, true)
+        or string.find(safeText, "You receive item", 1, true)
 
     if not matched then
         for name, info in pairs(self.roster.byName) do
@@ -656,6 +685,205 @@ function EventCollector:HandleLootMessage(text)
 
     if matched then
         self:Record(CATEGORY.LOOT, "LOOT", actorName, actorClass, actorGuid, "", safeText, "")
+    end
+end
+
+-- ================== 邮箱物品与金币领取追踪 ==================
+
+function EventCollector:ClearPendingMailTakes()
+    local q = self._pendingMailTakes
+    for i = #q, 1, -1 do
+        q[i] = nil
+    end
+end
+
+function EventCollector:QueuePendingMailTake(entry)
+    local q = self._pendingMailTakes
+    for i = 1, #q do
+        local ex = q[i]
+        if ex.kind == entry.kind and ex.mailIndex == entry.mailIndex and ex.attachIndex == entry.attachIndex then
+            return
+        end
+    end
+    q[#q + 1] = entry
+end
+
+function EventCollector:InstallMailHooks()
+    if self._mailHooksInstalled then
+        return
+    end
+    local hookFn = _G and _G.hooksecurefunc
+    if type(hookFn) ~= "function" then
+        return
+    end
+    self._mailHooksInstalled = true
+
+    if type(_G.TakeInboxItem) == "function" then
+        pcall(hookFn, "TakeInboxItem", function(mailIndex, attachIndex)
+            if self.enabled then
+                pcall(self.OnTakeInboxItem, self, mailIndex, attachIndex)
+            end
+        end)
+    end
+    if type(_G.TakeInboxMoney) == "function" then
+        pcall(hookFn, "TakeInboxMoney", function(mailIndex)
+            if self.enabled then
+                pcall(self.OnTakeInboxMoney, self, mailIndex)
+            end
+        end)
+    end
+    if type(_G.AutoLootMailItem) == "function" then
+        pcall(hookFn, "AutoLootMailItem", function(mailIndex)
+            if self.enabled then
+                pcall(self.OnAutoLootMailItem, self, mailIndex)
+            end
+        end)
+    end
+end
+
+function EventCollector:ReadMailHeader(mailIndex)
+    if not (_G and type(_G.GetInboxHeaderInfo) == "function") then
+        return "未知寄件人", "", 0, 0
+    end
+    local ok, _, _, rawSender, rawSubject, rawMoney, rawCod = pcall(_G.GetInboxHeaderInfo, mailIndex)
+    if not ok then
+        return "未知寄件人", "", 0, 0
+    end
+    local sender = NS.RosterTracker.NormalizeName(rawSender) or "未知寄件人"
+    local subject = SecretGuard.SafeString(rawSubject, "", "mail_subject")
+    local money = SecretGuard.SafeNumber(rawMoney, 0, "mail_money")
+    local cod = SecretGuard.SafeNumber(rawCod, 0, "mail_cod")
+    return sender, subject, money, cod
+end
+
+function EventCollector:OnTakeInboxItem(mailIndex, attachIndex)
+    if not (_G and type(_G.GetInboxItem) == "function") then
+        return
+    end
+    local mIdx = SecretGuard.SafeNumber(mailIndex, 0, "mail_idx")
+    local aIdx = SecretGuard.SafeNumber(attachIndex, 0, "mail_attach_idx")
+    if mIdx <= 0 or aIdx <= 0 then
+        return
+    end
+
+    local ok, rawName, _, _, rawCount = pcall(_G.GetInboxItem, mIdx, aIdx)
+    if not ok then
+        return
+    end
+    local itemName = SecretGuard.SafeString(rawName, "", "mail_item_name")
+    local itemLink = ""
+    if type(_G.GetInboxItemLink) == "function" then
+        local okLink, rawLink = pcall(_G.GetInboxItemLink, mIdx, aIdx)
+        if okLink then
+            itemLink = SecretGuard.SafeString(rawLink, "", "mail_item_link")
+        end
+    end
+    if itemLink == "" and itemName == "" then
+        return
+    end
+
+    local count = SecretGuard.SafeNumber(rawCount, 1, "mail_item_count")
+    if count < 1 then count = 1 end
+    local sender, subject = self:ReadMailHeader(mIdx)
+    local itemText = (itemLink ~= "" and itemLink) or ("[" .. itemName .. "]")
+
+    self:QueuePendingMailTake({
+        kind        = "ITEM",
+        mailIndex   = mIdx,
+        attachIndex = aIdx,
+        sender      = sender,
+        subject     = subject,
+        itemText    = itemText,
+        count       = count,
+    })
+end
+
+function EventCollector:OnTakeInboxMoney(mailIndex)
+    local mIdx = SecretGuard.SafeNumber(mailIndex, 0, "mail_idx")
+    if mIdx <= 0 then
+        return
+    end
+    local sender, subject, money = self:ReadMailHeader(mIdx)
+    if money <= 0 then
+        return
+    end
+    self:QueuePendingMailTake({
+        kind        = "MONEY",
+        mailIndex   = mIdx,
+        attachIndex = 0,
+        sender      = sender,
+        subject     = subject,
+        money       = money,
+    })
+end
+
+function EventCollector:OnAutoLootMailItem(mailIndex)
+    local mIdx = SecretGuard.SafeNumber(mailIndex, 0, "mail_idx")
+    if mIdx <= 0 then
+        return
+    end
+    local _, _, money, cod = self:ReadMailHeader(mIdx)
+    if cod > 0 then
+        -- 付费取信不会由 AutoLootMailItem 自动领取
+        return
+    end
+    if money > 0 then
+        self:OnTakeInboxMoney(mIdx)
+    end
+    local maxAttach = (_G and tonumber(_G.ATTACHMENTS_MAX_RECEIVE)) or 16
+    if _G and type(_G.GetInboxItem) == "function" then
+        for j = 1, maxAttach do
+            local ok, rawName = pcall(_G.GetInboxItem, mIdx, j)
+            if ok and rawName ~= nil and not SecretGuard.IsSecret(rawName) and rawName ~= "" then
+                self:OnTakeInboxItem(mIdx, j)
+            end
+        end
+    end
+end
+
+function EventCollector:FlushPendingMailTakes()
+    local q = self._pendingMailTakes
+    local count = #q
+    if count == 0 then
+        return
+    end
+    local snapshot = {}
+    for i = 1, count do
+        snapshot[i] = q[i]
+        q[i] = nil
+    end
+
+    local pName = self.roster:GetPlayerName()
+    local pClass = self.roster:GetPlayerClass()
+    local pGuid = self.roster.playerGuid
+
+    for i = 1, count do
+        local entry = snapshot[i]
+        local detail = (entry.subject and entry.subject ~= "") and ("主题: " .. entry.subject) or "邮箱领取"
+        if entry.kind == "ITEM" then
+            local qtyText = (entry.count and entry.count > 1) and (" x" .. entry.count) or ""
+            local summary = string.format("邮件获得: %s%s (来自 %s)", entry.itemText, qtyText, entry.sender)
+            self:Record(CATEGORY.LOOT, "MAIL_ITEM", pName, pClass, pGuid, entry.sender, summary, detail)
+        elseif entry.kind == "MONEY" then
+            local summary = string.format("邮件收取金币: %s (来自 %s)", formatMoney(entry.money), entry.sender)
+            self:Record(CATEGORY.LOOT, "MAIL_MONEY", pName, pClass, pGuid, entry.sender, summary, detail)
+        end
+    end
+end
+
+function EventCollector:HandleMailShow()
+    self._mailOpen = true
+    self:ClearPendingMailTakes()
+end
+
+function EventCollector:HandleMailClosed()
+    self._mailOpen = false
+    self:ClearPendingMailTakes()
+end
+
+function EventCollector:HandleUIErrorMessage()
+    if self._mailOpen and #self._pendingMailTakes > 0 then
+        self:ClearPendingMailTakes()
     end
 end
 
@@ -713,6 +941,14 @@ function EventCollector:_dispatchInternal(event, ...)
         self:HandleUIInfoMessage(...)
     elseif event == "CHAT_MSG_LOOT" then
         self:HandleLootMessage(...)
+    elseif event == "MAIL_SHOW" then
+        self:HandleMailShow()
+    elseif event == "MAIL_CLOSED" then
+        self:HandleMailClosed()
+    elseif event == "MAIL_INBOX_UPDATE" or event == "MAIL_SUCCESS" then
+        self:FlushPendingMailTakes()
+    elseif event == "UI_ERROR_MESSAGE" then
+        self:HandleUIErrorMessage(...)
     elseif CHAT_CHANNEL_LABELS[event] then
         self:HandleChatMessage(event, ...)
     end

@@ -53,6 +53,16 @@ Constants.SORT_FIELD = {
     ACTOR    = "actor",
 }
 
+-- 时间过滤预设（seconds = 0 表示全部时间）
+Constants.TIME_PRESETS = {
+    { key = "ALL", label = "全部",    seconds = 0 },
+    { key = "5M",  label = "前5分",   seconds = 300 },
+    { key = "10M", label = "前10分",  seconds = 600 },
+    { key = "30M", label = "前30分",  seconds = 1800 },
+    { key = "1H",  label = "前1小时", seconds = 3600 },
+    { key = "3H",  label = "前3小时", seconds = 10800 },
+}
+
 -- 日志级别
 Constants.LOG_LEVEL = {
     ERROR = 1,
@@ -86,7 +96,7 @@ Constants.DEFAULT_CONFIG = {
     showMinimapButton = true,
     window = {
         width  = 860,
-        height = 520,
+        height = 552,
         point  = "CENTER",
         x      = 0,
         y      = 0,
@@ -102,8 +112,11 @@ Constants.DEFAULT_CONFIG = {
             LOOT   = true,
             SYSTEM = true,
         },
-        actor  = "ALL", -- "ALL" | "PLAYER" | 具体角色名
-        search = "",
+        actor        = "ALL", -- "ALL" | "PLAYER" | 具体角色名
+        search       = "",
+        timeRangeSec = 0,     -- 0 = 全部时间; >0 = 最近 N 秒（如 600 = 前10分钟）
+        timeStart    = "",    -- 自定义起始时间 "HH:MM" 或 "HH:MM:SS"
+        timeEnd      = "",    -- 自定义结束时间 "HH:MM" 或 "HH:MM:SS"
     },
     sort = {
         field     = Constants.SORT_FIELD.TIME,

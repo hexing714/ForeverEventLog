@@ -36,8 +36,48 @@ local function getSearchBlob(rec)
     return blob
 end
 
+-- 将用户输入的 "H:M" / "HH:MM" / "HH:MM:SS" 规范化为 "HH:MM:SS"；无效输入返回 nil
+function QueryEngine.NormalizeTimeInput(str, isEnd)
+    if type(str) ~= "string" then
+        return nil
+    end
+    local trimmed = string.match(str, "^%s*(.-)%s*$")
+    if trimmed == "" then
+        return nil
+    end
+    local h, m, s = string.match(trimmed, "^(%d%d?):(%d%d):(%d%d)$")
+    if not h then
+        h, m = string.match(trimmed, "^(%d%d?):(%d%d)$")
+        if h then
+            s = isEnd and "59" or "00"
+        end
+    end
+    if not h then
+        return nil
+    end
+    local hn, mn, sn = tonumber(h), tonumber(m), tonumber(s)
+    if not hn or not mn or not sn then
+        return nil
+    end
+    if hn < 0 or hn > 23 or mn < 0 or mn > 59 or sn < 0 or sn > 59 then
+        return nil
+    end
+    return string.format("%02d:%02d:%02d", hn, mn, sn)
+end
+
 -- 判断记录是否满足过滤条件
--- filter = { categories = { COMBAT=true, ... }, actor = "ALL"|"PLAYER"|name, playerName = "xxx", search = "keyword" }
+-- filter = {
+--   categories   = { COMBAT=true, ... },
+--   actor        = "ALL"|"PLAYER"|name,
+--   playerName   = "xxx",
+--   search       = "keyword",
+--   timeRangeSec = 0 | 600 | 1800 | 3600 ...,  -- 最近 N 秒
+--   now          = unixTs,                     -- 可选，用于相对时间窗口基准
+--   minTs        = unixTs,                     -- 可选，绝对起始时间戳
+--   maxTs        = unixTs,                     -- 可选，绝对结束时间戳
+--   timeStart    = "HH:MM" | "HH:MM:SS",       -- 可选，自定义起始时分(秒)
+--   timeEnd      = "HH:MM" | "HH:MM:SS",       -- 可选，自定义结束时分(秒)
+-- }
 function QueryEngine.MatchesFilter(rec, filter)
     if not filter then
         return true
@@ -60,7 +100,62 @@ function QueryEngine.MatchesFilter(rec, filter)
         end
     end
 
-    -- 3. 关键词过滤（大小写不敏感，纯子串匹配 plain=true 防正则特殊字符异常）
+    -- 3. 时间过滤（相对预设窗口 / 绝对时间戳 / 自定义时分秒区间）
+    local rangeSec = tonumber(filter.timeRangeSec) or 0
+    if rangeSec > 0 then
+        local minTs = filter._computedMinTs
+        if not minTs then
+            local nowTs = filter.now or (_G and _G.time and _G.time()) or (os and os.time and os.time()) or 0
+            minTs = nowTs - rangeSec
+        end
+        if (rec.ts or 0) < minTs then
+            return false
+        end
+    end
+
+    if filter.minTs and (rec.ts or 0) < filter.minTs then
+        return false
+    end
+    if filter.maxTs and (rec.ts or 0) > filter.maxTs then
+        return false
+    end
+
+    local startNorm = filter._normTimeStart
+    if startNorm == nil and filter.timeStart and filter.timeStart ~= "" then
+        startNorm = QueryEngine.NormalizeTimeInput(filter.timeStart, false)
+    end
+    local endNorm = filter._normTimeEnd
+    if endNorm == nil and filter.timeEnd and filter.timeEnd ~= "" then
+        endNorm = QueryEngine.NormalizeTimeInput(filter.timeEnd, true)
+    end
+    if startNorm or endNorm then
+        local tStr = rec.timeStr
+        if not tStr or tStr == "" then
+            return false
+        end
+        if startNorm and endNorm then
+            if startNorm <= endNorm then
+                if tStr < startNorm or tStr > endNorm then
+                    return false
+                end
+            else
+                -- 跨午夜区间，例如 23:50 ~ 00:10
+                if tStr < startNorm and tStr > endNorm then
+                    return false
+                end
+            end
+        elseif startNorm then
+            if tStr < startNorm then
+                return false
+            end
+        elseif endNorm then
+            if tStr > endNorm then
+                return false
+            end
+        end
+    end
+
+    -- 4. 关键词过滤（大小写不敏感，纯子串匹配 plain=true 防正则特殊字符异常）
     local search = filter.search
     if search and search ~= "" then
         local needle = filter._searchLower or string.lower(search)
@@ -121,11 +216,26 @@ function QueryEngine:Execute(ringBuffer, filter, sortSpec)
     local prevCount = self._resultCount
     local n = 0
 
-    -- 预处理小写关键词，避免在循环内重复 string.lower
-    if filter and filter.search and filter.search ~= "" then
-        filter._searchLower = string.lower(filter.search)
-    elseif filter then
-        filter._searchLower = nil
+    -- 预处理小写关键词与时间过滤参数，避免在循环内重复计算
+    if filter then
+        if filter.search and filter.search ~= "" then
+            filter._searchLower = string.lower(filter.search)
+        else
+            filter._searchLower = nil
+        end
+
+        local rangeSec = tonumber(filter.timeRangeSec) or 0
+        if rangeSec > 0 then
+            local nowTs = filter.now or (_G and _G.time and _G.time()) or (os and os.time and os.time()) or 0
+            filter._computedMinTs = nowTs - rangeSec
+        else
+            filter._computedMinTs = nil
+        end
+
+        filter._normTimeStart = (filter.timeStart and filter.timeStart ~= "")
+            and QueryEngine.NormalizeTimeInput(filter.timeStart, false) or false
+        filter._normTimeEnd = (filter.timeEnd and filter.timeEnd ~= "")
+            and QueryEngine.NormalizeTimeInput(filter.timeEnd, true) or false
     end
 
     ringBuffer:ForEach(function(rec)

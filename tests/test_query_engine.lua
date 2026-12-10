@@ -85,6 +85,40 @@ return function(T, NS)
             end,
         },
         {
+            name = "Filter by relative time presets and custom HH:MM time range",
+            fn = function()
+                local rb = RingBuffer.New(20)
+                local now = 10000
+                rb:Push({ ts = now - 7200, timeStr = "18:00:00", category = "COMBAT", actor = "张三", summary = "2小时前" })
+                rb:Push({ ts = now - 1500, timeStr = "19:35:00", category = "BUFF",   actor = "张三", summary = "25分钟前" })
+                rb:Push({ ts = now - 300,  timeStr = "19:55:00", category = "LOOT",   actor = "张三", summary = "5分钟前" })
+                rb:Push({ ts = now - 60,   timeStr = "19:59:00", category = "CHAT",   actor = "张三", summary = "1分钟前" })
+
+                local qe = QueryEngine.New()
+
+                -- 前10分钟 (600s)：应命中 5分钟前 和 1分钟前
+                local r10, n10 = qe:Execute(rb, { timeRangeSec = 600, now = now }, { field = "time", ascending = true })
+                T.assert_eq(n10, 2)
+                T.assert_eq(r10[1].summary, "5分钟前")
+                T.assert_eq(r10[2].summary, "1分钟前")
+
+                -- 前30分钟 (1800s)：应命中 25分钟前、5分钟前、1分钟前
+                local _, n30 = qe:Execute(rb, { timeRangeSec = 1800, now = now }, { field = "time", ascending = true })
+                T.assert_eq(n30, 3)
+
+                -- 自定义时间段 19:30 ~ 19:56：应命中 19:35:00 和 19:55:00
+                local rCustom, nCustom = qe:Execute(rb, { timeStart = "19:30", timeEnd = "19:56" }, { field = "time", ascending = true })
+                T.assert_eq(nCustom, 2)
+                T.assert_eq(rCustom[1].timeStr, "19:35:00")
+                T.assert_eq(rCustom[2].timeStr, "19:55:00")
+
+                -- NormalizeTimeInput 校验
+                T.assert_eq(QueryEngine.NormalizeTimeInput("9:05", false), "09:05:00")
+                T.assert_eq(QueryEngine.NormalizeTimeInput("9:05", true), "09:05:59")
+                T.assert_eq(QueryEngine.NormalizeTimeInput("25:99", false), nil)
+            end,
+        },
+        {
             name = "CollectActors returns deduplicated sorted actor list",
             fn = function()
                 local rb = buildSampleBuffer()

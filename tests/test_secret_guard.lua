@@ -23,9 +23,19 @@ return function(T, NS, MockWoW)
                 T.assert_eq(n, -1)
                 T.assert_true(isSec2)
 
+                local secBool = MockWoW.MakeSecret(true)
+                local b, isSec3 = SG.SafeBool(secBool, false, "test_bool")
+                T.assert_eq(b, false)
+                T.assert_true(isSec3)
+
+                local secTbl = MockWoW.MakeSecret({ 1, 2 })
+                local t, isSec4 = SG.SafeTable(secTbl, "test_tbl")
+                T.assert_eq(t, nil)
+                T.assert_true(isSec4)
+
                 state.units["raid1"] = { name = "SecretUnit", secretIdentity = true }
                 T.assert_true(SG.IsUnitIdentitySecret("raid1"))
-                T.assert_eq(SG.stats.totalBlocked, 3)
+                T.assert_eq(SG.stats.totalBlocked, 5)
             end,
         },
         {
