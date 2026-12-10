@@ -1,0 +1,21 @@
+## Interface: 16001
+## Title: ForeverEventLog |cff00ccff[无限服事件记录器]|r
+## Notes: 记录玩家及同小队/团队成员的战斗、Buff/Debuff、交易、对话等事件，支持过滤、排序、配色区分与低内存运行。
+## Notes-enUS: Records combat, aura, trade, chat, and group events for player and party/raid members with filter, sort, color coding, and low memory usage.
+## Author: Senior Lua Dev
+## Version: 1.0.0
+## SavedVariables: ForeverEventLogDB
+## SavedVariablesPerCharacter: ForeverEventLogCharDB
+
+Core\Constants.lua
+Core\SecretGuard.lua
+Core\Logger.lua
+Core\RingBuffer.lua
+Core\ColorManager.lua
+Core\QueryEngine.lua
+Core\RosterTracker.lua
+Core\EventCollector.lua
+Core\SelfTest.lua
+UI\MainFrame.lua
+UI\MinimapButton.lua
+Init.lua
