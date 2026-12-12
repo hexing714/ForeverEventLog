@@ -35,6 +35,17 @@ function App:Initialize()
     ForeverEventLogCharDB = ForeverEventLogCharDB or {}
     self.db = ForeverEventLogDB
 
+    -- 校验并夹紧事件记录上限范围
+    local minRec = Constants.MAX_RECORDS_MIN or 200
+    local maxRec = Constants.MAX_RECORDS_MAX or 100000
+    local savedCap = tonumber(self.db.maxRecords) or Constants.DEFAULT_CONFIG.maxRecords
+    if savedCap < minRec then
+        savedCap = minRec
+    elseif savedCap > maxRec then
+        savedCap = maxRec
+    end
+    self.db.maxRecords = math.floor(savedCap)
+
     -- 2. 初始化诊断日志系统
     self.logger = Logger.New({
         level      = self.db.logLevel,
@@ -150,6 +161,27 @@ function App:ClearRecords(releaseMemory)
     printChat(string.format("已清空 %d 条事件记录。", before))
 end
 
+function App:SetMaxRecords(value)
+    local minRec = Constants.MAX_RECORDS_MIN or 200
+    local maxRec = Constants.MAX_RECORDS_MAX or 100000
+    local cap = tonumber(value)
+    if not cap or cap < minRec or cap > maxRec then
+        return false, string.format("事件上限必须在 %d 到 %d 之间", minRec, maxRec)
+    end
+    cap = math.floor(cap)
+    self.db.maxRecords = cap
+    self.ringBuffer:Resize(cap)
+    if self.ui then
+        self.ui:MarkDirty(false)
+        if self.ui.frame and self.ui.frame:IsShown() then
+            self.ui:RefreshNow()
+        end
+    end
+    self.logger:Info("App", "缓冲区容量调整为 %d", cap)
+    printChat("事件上限已调整为 " .. cap .. " 条。")
+    return true
+end
+
 function App:PrintDiagnostics()
     local logStats = self.logger:GetStats()
     local colStats = self.collector.stats
@@ -201,14 +233,10 @@ function App:RegisterSlashCommands()
         elseif cmd == "clear" then
             self:ClearRecords(arg == "gc")
         elseif cmd == "max" then
-            local cap = tonumber(arg)
-            if cap and cap >= 100 and cap <= 10000 then
-                self.db.maxRecords = math.floor(cap)
-                self.ringBuffer:Resize(self.db.maxRecords)
-                self.logger:Info("App", "缓冲区容量调整为 %d", self.db.maxRecords)
-                printChat("事件上限已调整为 " .. self.db.maxRecords .. " 条。")
-            else
-                printChat("用法: /fel max <100-10000>")
+            local ok = self:SetMaxRecords(arg)
+            if not ok then
+                printChat(string.format("用法: /fel max <%d-%d>",
+                    Constants.MAX_RECORDS_MIN or 200, Constants.MAX_RECORDS_MAX or 100000))
             end
         elseif cmd == "loglevel" then
             if self.logger:SetLevel(arg) then
@@ -234,7 +262,8 @@ function App:RegisterSlashCommands()
             printChat("  /fel              - 打开/关闭事件查看窗口")
             printChat("  /fel start|stop   - 开启或暂停事件记录")
             printChat("  /fel clear [gc]   - 清空历史事件 (加 gc 立即释放槽位引用)")
-            printChat("  /fel max <N>      - 调整最大缓存条数 (100~10000)")
+            printChat(string.format("  /fel max <N>      - 调整最大缓存条数 (%d~%d)",
+                Constants.MAX_RECORDS_MIN or 200, Constants.MAX_RECORDS_MAX or 100000))
             printChat("  /fel diag         - 查看运行状态、内存与 Secret 拦截诊断")
             printChat("  /fel dump [N]     - 打印最近 N 条诊断日志")
             printChat("  /fel loglevel <L> - 设置日志级别 (error/warn/info/debug/trace)")

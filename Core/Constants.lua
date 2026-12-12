@@ -11,6 +11,10 @@ Constants.VERSION = "1.0.0"
 Constants.TARGET_INTERFACE = 16001
 Constants.DB_SCHEMA_VERSION = 1
 
+-- 事件环形缓冲区容量可配置范围
+Constants.MAX_RECORDS_MIN = 200
+Constants.MAX_RECORDS_MAX = 100000
+
 -- 事件大类枚举（紧凑字符串，避免重复内存分配）
 Constants.CATEGORY = {
     COMBAT = "COMBAT",

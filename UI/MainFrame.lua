@@ -189,6 +189,13 @@ function MainFrame:_build()
         self.app:PrintDiagnostics()
     end)
 
+    local settingsBtn = createFlatButton(f, 54, 24, "设置")
+    settingsBtn:SetPoint("RIGHT", diagBtn, "LEFT", -6, 0)
+    settingsBtn:SetScript("OnClick", function()
+        self:ToggleSettings()
+    end)
+    self.settingsBtn = settingsBtn
+
     -- ===== 分类多选过滤栏 =====
     local catY = -68
     local prevCat = nil
@@ -819,6 +826,136 @@ function MainFrame:Toggle()
         self.frame:Hide()
     else
         self.frame:Show()
+    end
+end
+
+function MainFrame:_ensureSettingsFrame()
+    if self.settingsFrame then
+        return self.settingsFrame
+    end
+
+    local minRec = Constants.MAX_RECORDS_MIN or 200
+    local maxRec = Constants.MAX_RECORDS_MAX or 100000
+
+    local sf = CreateFrame("Frame", "ForeverEventLogSettingsFrame", UIParent, "BackdropTemplate")
+    sf:SetSize(380, 176)
+    sf:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
+    sf:SetBackdrop(BACKDROP_MAIN)
+    sf:SetBackdropColor(0.08, 0.09, 0.13, 0.98)
+    sf:SetBackdropBorderColor(0.28, 0.52, 0.72, 0.98)
+    sf:SetFrameStrata("FULLSCREEN_DIALOG")
+    sf:SetClampedToScreen(true)
+    sf:SetMovable(true)
+    sf:EnableMouse(true)
+    sf:RegisterForDrag("LeftButton")
+    sf:SetScript("OnDragStart", sf.StartMoving)
+    sf:SetScript("OnDragStop", sf.StopMovingOrSizing)
+    sf:Hide()
+
+    if type(UISpecialFrames) == "table" then
+        local exists = false
+        for i = 1, #UISpecialFrames do
+            if UISpecialFrames[i] == "ForeverEventLogSettingsFrame" then
+                exists = true
+                break
+            end
+        end
+        if not exists then
+            table.insert(UISpecialFrames, "ForeverEventLogSettingsFrame")
+        end
+    end
+
+    local title = sf:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", 14, -12)
+    title:SetText("|cff00ccffForeverEventLog|r 设置")
+
+    local closeBtn = CreateFrame("Button", nil, sf, "UIPanelCloseButton")
+    closeBtn:SetPoint("TOPRIGHT", -4, -4)
+
+    -- 设置项：事件记录总数上限
+    local maxLabel = sf:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    maxLabel:SetPoint("TOPLEFT", 16, -54)
+    maxLabel:SetText("事件记录上限:")
+
+    local maxBox = CreateFrame("EditBox", nil, sf, "BackdropTemplate")
+    maxBox:SetSize(100, 24)
+    maxBox:SetPoint("LEFT", maxLabel, "RIGHT", 8, 0)
+    maxBox:SetBackdrop(BACKDROP_PANEL)
+    maxBox:SetBackdropColor(0.05, 0.06, 0.08, 0.95)
+    maxBox:SetBackdropBorderColor(0.35, 0.38, 0.48, 0.9)
+    maxBox:SetFontObject("GameFontHighlightSmall")
+    maxBox:SetTextInsets(6, 6, 0, 0)
+    maxBox:SetAutoFocus(false)
+    maxBox:SetNumeric(true)
+    maxBox:SetMaxLetters(6)
+    sf.maxBox = maxBox
+
+    local rangeHint = sf:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    rangeHint:SetPoint("LEFT", maxBox, "RIGHT", 8, 0)
+    rangeHint:SetText(string.format("范围: %d - %d", minRec, maxRec))
+
+    local defaultTip = "超出上限时将自动淘汰最早的事件，数值越大内存占用越高。"
+    local feedback = sf:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    feedback:SetPoint("TOPLEFT", 16, -86)
+    feedback:SetPoint("TOPRIGHT", -16, -86)
+    feedback:SetJustifyH("LEFT")
+    feedback:SetText(defaultTip)
+    sf.feedback = feedback
+
+    local function saveSettings()
+        local raw = maxBox:GetText() or ""
+        local val = tonumber(raw)
+        if not val or val < minRec or val > maxRec then
+            maxBox:SetBackdropBorderColor(0.95, 0.30, 0.30, 1.0)
+            feedback:SetText(string.format("|cffff5c5c请输入 %d 到 %d 之间的整数！|r", minRec, maxRec))
+            return
+        end
+        local ok, errMsg = self.app:SetMaxRecords(val)
+        if ok then
+            maxBox:SetBackdropBorderColor(0.35, 0.38, 0.48, 0.9)
+            feedback:SetText(defaultTip)
+            sf:Hide()
+        else
+            maxBox:SetBackdropBorderColor(0.95, 0.30, 0.30, 1.0)
+            feedback:SetText("|cffff5c5c" .. tostring(errMsg or "设置失败") .. "|r")
+        end
+    end
+
+    maxBox:SetScript("OnEnterPressed", function(eb)
+        eb:ClearFocus()
+        saveSettings()
+    end)
+    maxBox:SetScript("OnEscapePressed", function(eb)
+        eb:ClearFocus()
+        sf:Hide()
+    end)
+
+    local cancelBtn = createFlatButton(sf, 76, 24, "取消")
+    cancelBtn:SetPoint("BOTTOMRIGHT", -16, 14)
+    cancelBtn:SetScript("OnClick", function()
+        sf:Hide()
+    end)
+
+    local saveBtn = createFlatButton(sf, 76, 24, "|cff4ce673保存|r")
+    saveBtn:SetPoint("RIGHT", cancelBtn, "LEFT", -8, 0)
+    saveBtn:SetScript("OnClick", saveSettings)
+
+    sf:SetScript("OnShow", function()
+        maxBox:SetText(tostring(self.app.db.maxRecords or Constants.DEFAULT_CONFIG.maxRecords))
+        maxBox:SetBackdropBorderColor(0.35, 0.38, 0.48, 0.9)
+        feedback:SetText(defaultTip)
+    end)
+
+    self.settingsFrame = sf
+    return sf
+end
+
+function MainFrame:ToggleSettings()
+    local sf = self:_ensureSettingsFrame()
+    if sf:IsShown() then
+        sf:Hide()
+    else
+        sf:Show()
     end
 end
 
